@@ -1,0 +1,392 @@
+openapi: 3.0.3
+info:
+  title: Tomato Delivery API
+  version: 1.0.0
+paths:
+  /v1/auth/register:
+    post:
+      summary: Register a customer, restaurant, or rider
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, role]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+                password: {type: string, minLength: 8, maxLength: 72}
+                role: {type: string, enum: [customer, restaurant, rider]}
+      responses:
+        "201":
+          description: Account created with bearer token.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TokenResponse"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /v1/auth/login:
+    post:
+      summary: Log in and receive a JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, format: email, maxLength: 254}
+                password: {type: string, minLength: 8, maxLength: 72}
+      responses:
+        "200":
+          description: Bearer token returned.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TokenResponse"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+  /api/orders:
+    post:
+      summary: Create an idempotent customer order
+      security: [{bearerAuth: []}]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 255}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurant_id, items]
+              properties:
+                restaurant_id: {type: string, maxLength: 255}
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [name, quantity, price]
+                    properties:
+                      name: {type: string, minLength: 1}
+                      quantity: {type: integer, minimum: 1, maximum: 100}
+                      price: {type: integer, minimum: 1, maximum: 10000000}
+                delivery_location: {$ref: "#/components/schemas/Location"}
+                total: {type: integer, description: Ignored; server calculates total in paise.}
+                status: {type: string, description: Ignored; new orders start PLACED.}
+      responses:
+        "201":
+          description: Order created or idempotently replayed.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Order"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "422": {$ref: "#/components/responses/Conflict"}
+  /api/orders/{orderID}:
+    get:
+      summary: Read an order
+      description: Customers read their orders; restaurant owners read their restaurant orders; admins read any order.
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/OrderID"}]
+      responses:
+        "200":
+          description: Order details.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Order"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/orders/{orderID}/status:
+    post:
+      summary: Advance or cancel an order
+      description: "Legal flow: PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED. Payment must succeed before ACCEPTED. Customer cancellation is allowed while PLACED; restaurant or admin cancellation while PLACED or ACCEPTED."
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/OrderID"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]}
+      responses:
+        "200":
+          description: Order status changed.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Order"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/riders/{riderID}/location:
+    post:
+      summary: Update a rider's latest location
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/RiderID"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Location"}
+      responses:
+        "204": {description: Location updated.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/riders/{riderID}/offers:
+    get:
+      summary: List unexpired offers for a rider
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/RiderID"}]
+      responses:
+        "200":
+          description: Rider offers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [offers]
+                properties:
+                  offers:
+                    type: array
+                    items:
+                      type: object
+                      required: [offer_id, order_id]
+                      properties:
+                        offer_id: {type: integer, format: int64}
+                        order_id: {type: integer, format: int64}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+  /api/riders/{riderID}/offers/{offerID}/accept:
+    post:
+      summary: Accept a rider offer before it expires
+      security: [{bearerAuth: []}]
+      parameters:
+        - {$ref: "#/components/parameters/RiderID"}
+        - {$ref: "#/components/parameters/OfferID"}
+      responses:
+        "200": {description: Offer accepted.}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "410": {description: Offer expired.}
+  /api/orders/{orderID}/track:
+    get:
+      summary: Stream current rider location, order status, and ETA
+      description: Server-sent events; each event is named tracking and contains a JSON tracking object.
+      security: [{bearerAuth: []}]
+      parameters: [{$ref: "#/components/parameters/OrderID"}]
+      responses:
+        "200":
+          description: Tracking event stream.
+          content:
+            text/event-stream:
+              schema: {type: string}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "403": {$ref: "#/components/responses/Forbidden"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/payments/webhook:
+    post:
+      summary: Process a signed successful payment event
+      parameters:
+        - in: header
+          name: X-Signature
+          required: true
+          schema: {type: string, example: "t=1730000000,v1=hex-hmac-sha256"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, data]
+              properties:
+                id: {type: string}
+                type: {type: string, enum: [payment.succeeded]}
+                data:
+                  type: object
+                  required: [order_id, amount]
+                  properties:
+                    order_id: {type: integer, format: int64}
+                    amount: {type: integer, description: Amount in paise.}
+      responses:
+        "200": {description: Payment recorded.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "401": {$ref: "#/components/responses/Unauthorized"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "422": {$ref: "#/components/responses/Conflict"}
+  /api/eval/actors:
+    post:
+      summary: Create actors for automated evaluation
+      description: Available only when ENABLE_EVAL_ACTORS=true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [riders, restaurants, customers, near, rider_capacity]
+              properties:
+                riders: {type: integer, minimum: 0}
+                restaurants: {type: integer, minimum: 0}
+                customers: {type: integer, minimum: 0}
+                near: {$ref: "#/components/schemas/EvalLocation"}
+                rider_capacity: {type: integer, minimum: 1}
+      responses:
+        "201":
+          description: Actors and JWTs created.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/EvalActors"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+  /docs:
+    get:
+      summary: OpenAPI documentation
+      responses:
+        "200": {description: OpenAPI YAML document.}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    OrderID:
+      in: path
+      name: orderID
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    RiderID:
+      in: path
+      name: riderID
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    OfferID:
+      in: path
+      name: offerID
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+  schemas:
+    Order:
+      type: object
+      required: [id, status, total]
+      properties:
+        id: {type: integer, format: int64}
+        status: {type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED]}
+        total: {type: integer, format: int64}
+    Location:
+      type: object
+      required: [latitude, longitude]
+      properties:
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+    EvalLocation:
+      type: object
+      required: [lat, lng]
+      properties:
+        lat: {type: number, minimum: -90, maximum: 90}
+        lng: {type: number, minimum: -180, maximum: 180}
+    EvalActors:
+      type: object
+      required: [riders, restaurants, customers]
+      properties:
+        riders:
+          type: array
+          items:
+            type: object
+            required: [id, token, capacity]
+            properties:
+              id: {type: integer, format: int64}
+              token: {type: string}
+              capacity: {type: integer}
+        restaurants:
+          type: array
+          items:
+            type: object
+            required: [id, token]
+            properties:
+              id: {type: string}
+              token: {type: string}
+        customers:
+          type: array
+          items:
+            type: object
+            required: [id, token]
+            properties:
+              id: {type: integer, format: int64}
+              token: {type: string}
+    TokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in, user]
+      properties:
+        access_token: {type: string}
+        token_type: {type: string, example: Bearer}
+        expires_in: {type: integer}
+        user:
+          type: object
+          required: [user_id, email, roles]
+          properties:
+            user_id: {type: integer, format: int64}
+            email: {type: string, format: email}
+            roles:
+              type: array
+              items: {type: string, enum: [customer, restaurant, rider, admin]}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            details:
+              type: array
+              items:
+                type: object
+                required: [field, tag]
+                properties:
+                  field: {type: string}
+                  tag: {type: string}
+                  value: {type: string}
+  responses:
+    BadRequest:
+      description: Invalid request.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Unauthorized:
+      description: Missing or invalid token/signature.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Forbidden:
+      description: Account or role cannot perform this operation.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotFound:
+      description: Resource not found or not visible to this account.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Conflict:
+      description: State, payment, offer, or idempotency conflict.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
